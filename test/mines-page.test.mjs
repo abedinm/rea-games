@@ -62,6 +62,16 @@ for (const [name, read] of Object.entries(pages)) {
     assert.match(html, /<p id="live" class="sr-only" aria-live="polite" aria-atomic="true"><\/p>/);
   });
 
+  test(`${name}: one main landmark holds the heading, the board and the live region`, () => {
+    const html = read();
+    assert.equal(html.match(/<main[\s>]/g).length, 1);
+    assert.equal(html.match(/<\/main>/g).length, 1);
+    assert.match(html, /<main class="shell">[\s\S]*<h1>Mines<\/h1>[\s\S]*<\/main>/);
+    assert.match(html, /<main class="shell">[\s\S]*<canvas id="board"[\s\S]*<\/main>/);
+    assert.match(html, /<main class="shell">[\s\S]*id="live"[\s\S]*<\/main>/);
+    assert.match(html, /\.shell\s*\{[^}]*max-width:\s*100%;/);
+  });
+
   test(`${name}: flags and the end of a game are announced, the timer alone is not`, () => {
     const page = openPage(read());
     page.easy();
