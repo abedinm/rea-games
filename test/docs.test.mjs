@@ -115,15 +115,23 @@ function requiredSections() {
 
 // Returns null when `text` is a valid GAME.md, else a message saying what is wrong first. `file` only names it.
 function checkGameMd(file, text) {
-  const lines = text.split("\n");
+  const lines = text.split(/\r\n|\n|\r/);
   if (!/^# .+: behavior spec$/.test(lines[0])) return `${file}: the first line is "${lines[0]}", not "# <name>: behavior spec"`;
-  // "## " lines inside a code fence are not headings
-  let fenced = false;
+  // "## " lines inside a code fence are not headings. A fence closes only on the same marker, at least as long as
+  // the opening one, with nothing after it but spaces (CommonMark), so a line like "```still-code" stays inside.
+  let fence = null;
   const headings = [];
   let original = false;
   for (const line of lines.slice(1)) {
-    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
-    if (fenced) continue;
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && marker[2].trim() === "") fence = null;
+      continue;
+    }
+    if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) {
+      fence = marker[1];
+      continue;
+    }
     if (/^## /.test(line)) headings.push(line.slice(3).trim());
     else if (headings.length === 0 && /^Original:/.test(line)) original = true;
   }
@@ -165,6 +173,12 @@ test("the GAME.md check names the file and the first heading that is missing or 
   assert.match(checkGameMd("games/2048/GAME.md", good.replace("## Quirks", "## Oddities")), /^games\/2048\/GAME\.md: missing the "## Quirks" section/);
   assert.match(checkGameMd("games/2048/GAME.md", good.replace("## Coverage", "## @@").replace("## Not covered", "## Coverage").replace("## @@", "## Not covered")), /^games\/2048\/GAME\.md: "## Not covered" is out of order/);
   assert.match(checkGameMd("x/GAME.md", good.replace("Original:", "Source:")), /no "Original:" line/);
+  // a file saved with Windows line endings is still valid
+  assert.equal(checkGameMd("x/GAME.md", good.replace(/\n/g, "\r\n")), null);
+  // a line such as "```still-code" does not close a fence, so headings after it are still inside the code block
+  const headingsStart = good.indexOf("\n## ");
+  const fenced = good.slice(0, headingsStart) + "\n```text\n```still-code" + good.slice(headingsStart) + "\n```\n";
+  assert.match(checkGameMd("x/GAME.md", fenced), /missing the "## /);
   assert.match(checkGameMd("x/GAME.md", good.replace("# 2048: behavior spec", "# 2048")), /first line/);
   // Randomness may be missing, as docs/game-md.md says; other required sections may not
   assert.equal(checkGameMd("x/GAME.md", good.replace("## Randomness (the tape order)", "## Extra")), null);
