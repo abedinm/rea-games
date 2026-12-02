@@ -453,8 +453,44 @@ test("a port may print its result as pretty-printed JSON, after a banner or not 
       ["pretty", 1, undefined],
       ["banner", 1, undefined],
       ["bannerpretty", 1, undefined],
-      ["notjson", 0, "port printed something that is not JSON"],
+      ["notjson", 0, `port printed something that is not JSON (${parseMessage("{ not json\n")})`],
     ]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The wording of JSON.parse errors differs between Node versions, so ask this Node for it.
+function parseMessage(text) {
+  try { JSON.parse(text); } catch (e) { return e.message; }
+  throw new Error("expected the text not to parse");
+}
+
+test("a port whose output is not JSON is failed with what it printed (issue #260)", () => {
+  const prints = (text) => `process.stdout.write(${JSON.stringify(text)});\n`;
+  const ports = {
+    plain: prints("hello from the port\ntrace: [1, 2, 3]\n"),
+    blankfirst: prints("\n  \nhello after blank lines\n"),
+    silent: prints(""),
+    spaces: prints("\n  \n"),
+    long: prints(`${"x".repeat(200)}\nsecond line\n`),
+    comma: prints('{"trace": [],}\n'),
+    pretty: prints('{\n  "trace": [],\n}\n'),
+  };
+  const root = makeRoot(Object.fromEntries(Object.keys(ports).map((name) => [name, { web: { cmd: ["node", "answer.mjs"] } }])));
+  try {
+    for (const [name, code] of Object.entries(ports)) fs.writeFileSync(path.join(root, "games", name, "answer.mjs"), code);
+    const results = verifyGames(root, Object.keys(ports), null, quiet);
+    const problems = Object.fromEntries(results.map((r) => [r.name, r.failures[0]?.problem]));
+    const head = "port printed something that is not JSON";
+    assert.equal(problems.plain, `${head}: "hello from the port"`);
+    assert.equal(problems.blankfirst, `${head}: "hello after blank lines"`);
+    assert.equal(problems.silent, `${head}: (no output)`);
+    assert.equal(problems.spaces, `${head}: (no output)`);
+    assert.equal(problems.long, `${head}: "${"x".repeat(80)}..."`);
+    assert.equal(problems.comma, `${head} (${parseMessage('{"trace": [],}')})`);
+    assert.equal(problems.pretty, `${head} (${parseMessage('{\n  "trace": [],\n}\n').replace(/\s+/g, " ")})`);
+    for (const p of Object.values(problems)) assert.ok(!p.includes("\n"), "the message stays on one line");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
