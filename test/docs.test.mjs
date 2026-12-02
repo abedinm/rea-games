@@ -2,8 +2,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { scaffold } from "../lib/scaffold.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
@@ -98,4 +100,74 @@ test("NOTICE says where an original keeps its licence when it is not the folder 
     assert.ok(found.length > 0, g);
     for (const f of found) assert.ok(notice.replace(/\s+/g, " ").includes(f.replace(`originals/${g}/`, "")), `${f} is not named in NOTICE`);
   }
+});
+
+// The sections every GAME.md must have, read from docs/game-md.md so the spec stays the one source: the "### "
+// headings under "Required sections, in order". The first one is the title line, not a "## " section. A section
+// whose text says it can be omitted (Randomness) may be missing.
+function requiredSections() {
+  const spec = read("docs/game-md.md");
+  const block = spec.split(/^## Required sections, in order$/m)[1].split(/^## /m)[0];
+  const [title, ...sections] = block.split(/^### /m).slice(1).map((s) => ({ heading: s.split("\n")[0].trim(), optional: /\bomit it\b/i.test(s) }));
+  assert.equal(title.heading, "Title and Original line");
+  return sections;
+}
+
+// Returns null when `text` is a valid GAME.md, else a message saying what is wrong first. `file` only names it.
+function checkGameMd(file, text) {
+  const lines = text.split("\n");
+  if (!/^# .+: behavior spec$/.test(lines[0])) return `${file}: the first line is "${lines[0]}", not "# <name>: behavior spec"`;
+  // "## " lines inside a code fence are not headings
+  let fenced = false;
+  const headings = [];
+  let original = false;
+  for (const line of lines.slice(1)) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    if (fenced) continue;
+    if (/^## /.test(line)) headings.push(line.slice(3).trim());
+    else if (headings.length === 0 && /^Original:/.test(line)) original = true;
+  }
+  if (!original) return `${file}: no "Original:" line after the title`;
+  let last = -1;
+  let lastName = "the title";
+  for (const { heading, optional } of requiredSections()) {
+    const at = headings.indexOf(heading);
+    if (at === -1) {
+      if (optional) continue;
+      return `${file}: missing the "## ${heading}" section (it goes after ${lastName})`;
+    }
+    if (at < last) return `${file}: "## ${heading}" is out of order, it comes before "## ${lastName}" but must come after`;
+    last = at;
+    lastName = heading;
+  }
+  return null;
+}
+
+test("every GAME.md keeps the required sections in order", () => {
+  const files = fs.readdirSync(path.join(root, "games")).map((g) => `games/${g}/GAME.md`).filter((f) => fs.existsSync(path.join(root, f)));
+  assert.ok(files.length >= 10, files.join(", "));
+  for (const f of files) assert.equal(checkGameMd(f, read(f)), null);
+});
+
+test("a GAME.md written by rea-games new has the required sections in order", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rea-games-docs-"));
+  try {
+    scaffold(dir, "demo");
+    assert.equal(checkGameMd("games/demo/GAME.md", fs.readFileSync(path.join(dir, "games/demo/GAME.md"), "utf8")), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the GAME.md check names the file and the first heading that is missing or out of order", () => {
+  const good = read("games/2048/GAME.md");
+  assert.equal(checkGameMd("games/2048/GAME.md", good), null);
+  assert.match(checkGameMd("games/2048/GAME.md", good.replace("## Quirks", "## Oddities")), /^games\/2048\/GAME\.md: missing the "## Quirks" section/);
+  assert.match(checkGameMd("games/2048/GAME.md", good.replace("## Coverage", "## @@").replace("## Not covered", "## Coverage").replace("## @@", "## Not covered")), /^games\/2048\/GAME\.md: "## Not covered" is out of order/);
+  assert.match(checkGameMd("x/GAME.md", good.replace("Original:", "Source:")), /no "Original:" line/);
+  assert.match(checkGameMd("x/GAME.md", good.replace("# 2048: behavior spec", "# 2048")), /first line/);
+  // Randomness may be missing, as docs/game-md.md says; other required sections may not
+  assert.equal(checkGameMd("x/GAME.md", good.replace("## Randomness (the tape order)", "## Extra")), null);
+  // an extra section may sit anywhere
+  assert.equal(checkGameMd("x/GAME.md", good.replace("## Quirks", "## Extra\n\n## Quirks")), null);
 });
